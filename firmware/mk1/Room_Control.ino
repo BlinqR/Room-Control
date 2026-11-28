@@ -47,95 +47,176 @@ const unsigned long AC_DELAY_MS = 3300;     // how long the AC takes to apply a 
 const char* ssid = WIFI_SSID;
 const char* password = WIFI_PASSWORD;
 
-// NTP config — Cairo is UTC+3 during DST (April–October)
+// ---------------- Time config (set from the /time page, saved to flash) ----------------
 const char* ntpServer = "pool.ntp.org";
-const long gmtOffset_sec = 10800;
-const int daylightOffset_sec = 0;
+int tzOffsetMin = 120;   // timezone offset from UTC in minutes (Cairo standard time = UTC+2)
+bool dstOn = false;      // adds 1 hour when on (Cairo summer time = UTC+2 with DST on)
+
+// Timezone offsets offered on the settings page, in minutes
+const int tzOffsets[] = {
+  -720, -660, -600, -570, -540, -480, -420, -360, -300, -240, -210, -180, -120, -60,
+  0, 60, 120, 180, 210, 240, 270, 300, 330, 345, 360, 390, 420, 480, 525, 540, 570,
+  600, 630, 660, 720, 765, 780, 840
+};
+const int TZ_COUNT = sizeof(tzOffsets) / sizeof(tzOffsets[0]);
 
 bool timeSynced = false;
 
-// Schedule settings
-int scheduleHour = 0;
-int scheduleMinute = 0;
-bool scheduleEnabled = true;
+// Lockdown state, shared with the web page
+bool remoteLockdown = false;     // start requested from the web page
+bool cancelLockdownReq = false;  // cancel requested from the web page
+bool lockdownActive = false;     // countdown currently running
+int lockdownCount = -1;          // number currently on the 7 segment
+int lockdownResult = 0;          // 0 = none yet, 1 = finished, 2 = cancelled, 3 = deactivated from the web
 
-// Prevent re-firing within the same minute
-bool scheduleFiredThisMinute = false;
-int lastFiredMinute = -1;
+// ---------------- Routines ----------------
+struct Routine
+{
+  uint8_t hour;     // 0-23
+  uint8_t minute;   // 0-59
+  uint8_t days;     // bit 0 = Sun ... bit 6 = Sat (same numbering as tm_wday)
+  uint8_t action;   // 1 = lights on, 0 = lights off
+  uint8_t enabled;
+};
+
+const int MAX_ROUTINES = 10;
+Routine routines[MAX_ROUTINES];
+int routineCount = 0;
+int lastRoutineMinute = -1;
+
+const char* dayNames[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
 
 WebServer server(80);
 
-String webpage() {
-  String html = "<!DOCTYPE html><html>";
-  html += "<head><meta name='viewport' content='width=device-width, initial-scale=1'>";
+String webpage()
+{
+  String html = pageHeader("Room Control", false);
 
-  html += "<style>";
-  html += "body { text-align:center; font-family: Arial; }";
-  html += "button { padding:20px; font-size:20px; margin:10px; color:white; border:none; border-radius:8px; }";
+  // Header: title, time, WiFi dot
+  html += "<div class='hero'><div><div class='hi'>Room Control</div><div class='sub'>";
+  struct tm t;
+  if (timeSynced && getLocalTime(&t, 0))
+  {
+    html += dayNames[t.tm_wday];
+    html += " &middot; ";
+    html += fmt12(t.tm_hour, t.tm_min);
+  }
+  else
+  {
+    html += "Time not synced";
+  }
+  html += "</div></div><span class='dot";
+  html += (WiFi.status() == WL_CONNECTED) ? " ok" : "";
+  html += "'></span></div>";
 
-  html += ".on { background-color: green; }";
-  html += ".off { background-color: red; }";
-  html += ".acButton { background-color: blue; }";
+  // Lockdown banner while a countdown is running
+  if (lockdownActive)
+  {
+    html += "<a href='/lockdown' class='card banner'><span>Lockdown in progress</span><span>View &rsaquo;</span></a>";
+  }
+  else if (lockdownResult == 1 && !inRoom)
+  {
+    html += "<a href='/lockdown' class='card banner'><span>Room locked</span><span>View &rsaquo;</span></a>";
+  }
 
-  html += "</style></head><body>";
+  // Next routine due to run
+  html += "<a href='/routines' class='card'><h3>Up next</h3>";
+  int nextIdx = -1;
+  int nextDayOff = 0;
+  if (findNextRoutine(nextIdx, nextDayOff))
+  {
+    Routine &nr = routines[nextIdx];
+    html += "<div class='rt'><span class='tm'>";
+    html += fmt12(nr.hour, nr.minute);
+    html += "</span><span class='tag ";
+    html += nr.action ? "tOn'>Lights ON" : "tOff'>Lights OFF";
+    html += "</span></div><div class='sub'>";
+    if (nextDayOff == 0) html += "Today";
+    else if (nextDayOff == 1) html += "Tomorrow";
+    else
+    {
+      struct tm nt;
+      getLocalTime(&nt, 0);
+      html += dayNames[(nt.tm_wday + nextDayOff) % 7];
+    }
+    html += "</div>";
+  }
+  else if (!timeSynced)
+  {
+    html += "<div class='sub'>Waiting for time sync</div>";
+  }
+  else
+  {
+    html += "<div class='sub'>No upcoming routines</div>";
+  }
+  html += "</a>";
 
-  html += "<h1>Smart Room Control</h1>";
+  // Lights tile with a switch
+  html += "<form action='/lightToggle' method='POST'><button type='submit' class='tile";
+  html += lightOn ? " lit" : "";
+  html += "'><div><div class='tl'>Lights</div><div class='ts'>";
+  html += lightOn ? "On" : "Off";
+  html += "</div></div><span class='sw";
+  html += lightOn ? " on" : "";
+  html += "'><i></i></span></button></form>";
 
-  // Light button (dynamic color)
-  html += "<form action='/lightToggle' method='POST'>";
-  html += "<button type='submit' class='";
-  html += (lightOn ? "on" : "off");
-  html += "'>";
-  html += (lightOn ? "Light ON" : "Light OFF");
-  html += "</button></form>";
+  // AC tile
+  html += "<form action='/acToggle' method='POST'><button type='submit' class='tile'>";
+  html += "<div><div class='tl'>Air conditioner</div><div class='ts'>Tap to toggle</div></div>";
+  html += "<span class='pill'>Toggle</span></button></form>";
 
-  // AC button (always blue)
-  html += "<form action='/acToggle' method='POST'>";
-  html += "<button type='submit' class='acButton'>Toggle AC</button>";
-  html += "</form>";
+  // Navigation tiles
+  int activeCount = 0;
+  for (int i = 0; i < routineCount; i++)
+  {
+    if (routines[i].enabled) activeCount++;
+  }
+  html += "<div class='grid'>";
+  html += "<a href='/routines' class='tile'><div class='tl'>Routines</div><div class='ts'>";
+  html += String(activeCount) + " active";
+  html += "</div></a>";
+  html += "<a href='/time' class='tile'><div class='tl'>Time</div><div class='ts'>";
+  html += tzLabel(tzOffsetMin + (dstOn ? 60 : 0));
+  html += "</div></a>";
+  html += "</div>";
 
-  // Schedule
-  html += "<p style='margin:0'>Lights on scheduled for:</p>";
-  html += "<h2 style='margin-top:5px'>" + formatTime12h() + "</h2>";
-
-  html += "<form action='/setSchedule' method='POST'>";
-  html += "Auto-on time: ";
-  html += "<input type='number' name='hour' min='1' max='12' value='" + String(scheduleHour % 12 == 0 ? 12 : scheduleHour % 12) + "' style='width:50px'> : ";
-  html += "<input type='number' name='minute' min='0' max='59' value='" + String(scheduleMinute) + "' style='width:50px'> ";
-  html += "<select name='period'>";
-  html += "<option value='AM'" + String(scheduleHour < 12 ? " selected" : "") + ">AM</option>";
-  html += "<option value='PM'" + String(scheduleHour >= 12 ? " selected" : "") + ">PM</option>";
-  html += "</select> ";
-  html += "<button type='submit' style='background:purple;color:white;padding:10px;border:none;border-radius:6px'>Set</button>";
-  html += "</form>";
+  // Small lockdown button, tucked in the corner (asks for confirmation first)
+  html += "<div class='foot'><form action='/lockdown' method='POST' onsubmit=\"return confirm('Start lockdown?')\">";
+  html += "<button type='submit' class='ghost'>Lockdown</button>";
+  html += "</form></div>";
 
   html += "</body></html>";
   return html;
 }
 
-void handleRoot() {
+void handleRoot()
+{
   server.send(200, "text/html", webpage());
 }
 
-void handleLightToggle() {
+void handleLightToggle()
+{
   toggleLight();
   server.sendHeader("Location", "/");
   server.send(303);
 }
 
-void handleLightOn() {
+void handleLightOn()
+{
   turnOnLight();
   server.sendHeader("Location", "/");
   server.send(303);
 }
 
-void handleLightOff() {
+void handleLightOff()
+{
   turnOffLight();
   server.sendHeader("Location", "/");
   server.send(303);
 }
 
-void handleACToggle() {
+void handleACToggle()
+{
   toggleAC();
   server.sendHeader("Location", "/");
   server.send(303);
@@ -143,33 +224,44 @@ void handleACToggle() {
 
 bool wasConnected = false;
 
-void WIFIHandle() {
+void WIFIHandle()
+{
   bool connected = (WiFi.status() == WL_CONNECTED);
   if (connected && !wasConnected)  // just connected
   {
     wasConnected = true;
     digitalWrite(RLED, 0);
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 2; i++)
+    {
       digitalWrite(GLED, 1);
       delay(100);
       digitalWrite(GLED, 0);
       delay(100);
     }
 
-    configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
+    applyTimeConfig();
 
     // Wait up to 2 seconds for NTP response
     struct tm timeinfo;
-    if (getLocalTime(&timeinfo, 2000)) {
+    if (getLocalTime(&timeinfo, 2000))
+    {
       timeSynced = true;
       Serial.printf("Time synced: %02d:%02d\n", timeinfo.tm_hour, timeinfo.tm_min);
     }
   }
 
+  // NTP can answer later than the 2s wait above, so keep checking (non-blocking)
+  if (connected && !timeSynced)
+  {
+    struct tm timeinfo;
+    if (getLocalTime(&timeinfo, 0)) timeSynced = true;
+  }
+
   if (!connected && wasConnected)  // just disconnected
   {
     wasConnected = false;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 2; i++)
+    {
       digitalWrite(RLED, 1);
       delay(100);
       digitalWrite(RLED, 0);
@@ -179,29 +271,591 @@ void WIFIHandle() {
   }
 }
 
-void handleSetSchedule() {
-  if (server.hasArg("hour") && server.hasArg("minute") && server.hasArg("period")) {
-    int h = server.arg("hour").toInt();
-    String period = server.arg("period");
-    scheduleMinute = server.arg("minute").toInt();
-
-    if (period == "AM") {
-      scheduleHour = (h == 12) ? 0 : h;
-    } else {
-      scheduleHour = (h == 12) ? 12 : h + 12;
-    }
-    scheduleEnabled = true;
-
-    prefs.begin("schedule", false);
-    prefs.putInt("hour", scheduleHour);
-    prefs.putInt("minute", scheduleMinute);
-    prefs.end();
-  }
-  server.sendHeader("Location", "/");
+// Starts lockdown from the phone. systemOn() picks up the flag and runs the countdown.
+void handleLockdownStart()
+{
+  // Only start a new one if nothing's running and the room isn't already locked.
+  // Otherwise this just opens the lockdown page, which shows "Lockdown active".
+  if (!lockdownActive && inRoom) remoteLockdown = true;
+  server.sendHeader("Location", "/lockdown");
   server.send(303);
 }
 
-void setup() {
+void handleCancelLockdown()
+{
+  if (lockdownActive) cancelLockdownReq = true;
+  server.sendHeader("Location", "/lockdown");
+  server.send(303);
+}
+
+// Ends an active lockdown (room locked, waiting for motion) from the phone
+void handleDeactivateLockdown()
+{
+  if (!lockdownActive && !inRoom)
+  {
+    inRoom = 1;
+    turnOnLight();
+    lockdownResult = 3;
+  }
+  server.sendHeader("Location", "/lockdown");
+  server.send(303);
+}
+
+// Live status for the lockdown page
+void handleLockStatus()
+{
+  String j = "{\"active\":";
+  j += lockdownActive ? "true" : "false";
+  j += ",\"count\":" + String(lockdownCount);
+  j += ",\"result\":" + String(lockdownResult);
+  j += ",\"inRoom\":";
+  j += inRoom ? "true" : "false";
+  j += "}";
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
+}
+
+// Countdown / status page. Polls /lockStatus to stay live.
+void handleLockdownPage()
+{
+  // Line icons (same style as the rest of the UI), swapped in by the script below
+  const char* svgOpen = "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'>";
+
+  String html = pageHeader("Lockdown", true);
+  html += "<h2>Lockdown</h2>";
+  html += "<div class='card center'>";
+  html += "<div id='n' class='big'></div>";
+  html += "<div class='st' id='t'></div>";
+  html += "<div class='sub' id='m'></div>";
+  html += "<form method='POST' action='/cancelLockdown' id='cf' style='display:none'><button class='del full'>Cancel lockdown</button></form>";
+  html += "<form method='POST' action='/deactivateLockdown' id='db' style='display:none'><button class='del full'>Deactivate lockdown</button></form>";
+  html += "<a href='/' id='hb' style='display:none'><button class='save full'>Return to home</button></a>";
+  html += "</div>";
+
+  // Hidden icon templates
+  html += "<div id='ic' style='display:none'>";
+  html += "<span data-k='lock'>";
+  html += svgOpen;
+  html += "<rect x='4' y='11' width='16' height='10' rx='2.5'/><path d='M8 11V7.5a4 4 0 0 1 8 0V11'/><path d='M12 15.5v1.5'/></svg></span>";
+  html += "<span data-k='unlock'>";
+  html += svgOpen;
+  html += "<rect x='4' y='11' width='16' height='10' rx='2.5'/><path d='M8 11V7.5a4 4 0 0 1 7.7-1.5'/><path d='M12 15.5v1.5'/></svg></span>";
+  html += "<span data-k='bulb'>";
+  html += svgOpen;
+  html += "<path d='M9 18h6'/><path d='M10 21h4'/><path d='M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1.1 2V16h5v-.2c.1-.8.5-1.5 1.1-2A6 6 0 0 0 12 3z'/></svg></span>";
+  html += "<span data-k='x'>";
+  html += svgOpen;
+  html += "<circle cx='12' cy='12' r='9'/><path d='M9 9l6 6M15 9l-6 6'/></svg></span>";
+  html += "<span data-k='idle'>";
+  html += svgOpen;
+  html += "<circle cx='12' cy='12' r='9'/><path d='M8 12h8'/></svg></span>";
+  html += "</div>";
+
+  html += "<script>";
+  html += "var n=document.getElementById('n'),t=document.getElementById('t'),m=document.getElementById('m'),";
+  html += "cf=document.getElementById('cf'),hb=document.getElementById('hb'),db=document.getElementById('db');";
+  html += "function icon(k,c){n.className='ico '+c;n.innerHTML=document.querySelector('#ic [data-k='+k+']').innerHTML;}";
+  html += "function u(){fetch('/lockStatus').then(function(r){return r.json()}).then(function(s){";
+  html += "if(s.active){n.className='big';n.textContent=s.count;t.textContent='Leave the room';";
+  html += "m.textContent='Motion on 5 or 0 restarts the count.';cf.style.display='block';hb.style.display='none';db.style.display='none';return;}";
+  html += "cf.style.display='none';hb.style.display='block';db.style.display=(s.result==1&&!s.inRoom)?'block':'none';";
+  // result 1 = countdown finished: the room stays locked until someone walks back in
+  html += "if(s.result==1&&!s.inRoom){icon('lock','iAc');t.textContent='Lockdown active';m.textContent='Lights turn on when someone walks in.';}";
+  html += "else if(s.result==1){icon('bulb','iOk');t.textContent='Welcome back';m.textContent='Someone came back in, lights are on.';}";
+  html += "else if(s.result==3){icon('unlock','iOk2');t.textContent='Lockdown deactivated';m.textContent='Lights are back on.';}";
+  html += "else if(s.result==2){icon('x','iBad');t.textContent='Lockdown cancelled';m.textContent='Lights are back on.';}";
+  html += "else{icon('idle','iMu');t.textContent='No lockdown';m.textContent='Start one from the home page.';}";
+  html += "}).catch(function(){});}";
+  html += "u();setInterval(u,500);";
+  html += "</script>";
+
+  html += "</body></html>";
+  server.send(200, "text/html", html);
+}
+
+// ======================= Shared page bits =======================
+
+// Common <head> + theme for every page
+String pageHeader(const char* title, bool backLink)
+{
+  String html = "<!DOCTYPE html><html><head><meta charset='utf-8'>";
+  html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
+  html += "<title>";
+  html += title;
+  html += "</title><style>";
+  html += ":root{color-scheme:dark;--bg:#07080b;--card:#1c2029;--line:#363c4a;--tx:#ffffff;--mu:#b0b7c3;--ac:#9b6dff;--ok:#22c55e;--bad:#ef4444}";
+  html += "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}";
+  html += "body{margin:0 auto;max-width:480px;padding:20px 16px 40px;background:var(--bg);color:var(--tx);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}";
+  html += "a{color:inherit;text-decoration:none}";
+  html += "h2{font-size:28px;margin:4px 0 16px;font-weight:700;letter-spacing:-.02em}";
+  html += "h3{margin:0 0 12px;color:var(--mu);font-weight:600;text-transform:uppercase;letter-spacing:.08em;font-size:12px}";
+  html += ".back{display:inline-block;color:var(--mu);font-size:15px;margin-bottom:6px}";
+  html += ".card{display:block;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin:12px 0}";
+  html += "button{font:inherit;font-weight:600;font-size:15px;padding:12px 14px;border:0;border-radius:12px;color:var(--tx);background:#313745;cursor:pointer;transition:transform .08s}";
+  html += "button:active{transform:scale(.97)}";
+  html += ".go,.save{background:var(--ac);color:#fff}";
+  html += ".del{background:rgba(239,68,68,.22);color:#ff8a8a}";
+  html += ".full{width:100%;margin-top:14px}";
+  html += "select,input[type=time]{width:100%;font:inherit;font-size:16px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--tx)}";
+  html += ".row{display:flex;gap:8px}.row>*{flex:1;min-width:0}";
+  html += ".lbl{font-size:12px;color:var(--mu);margin:14px 0 6px;font-weight:600}";
+  html += ".muted{text-align:center;color:var(--mu)}.center{text-align:center}";
+  html += ".dim{opacity:.4}";
+  html += ".editing{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}";
+  // Day picker: 7 equal columns so they always fit on one line
+  html += ".days{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}";
+  html += ".days input{display:none}";
+  html += ".days span{display:block;text-align:center;padding:10px 0;border-radius:10px;background:var(--bg);border:1px solid var(--line);color:var(--mu);font-size:12px;font-weight:600;user-select:none;cursor:pointer}";
+  html += ".days input:checked+span{background:var(--ac);border-color:var(--ac);color:#fff}";
+  // Routine cards
+  html += ".rt{display:flex;justify-content:space-between;align-items:center}";
+  html += ".tm{font-size:28px;font-weight:700;letter-spacing:-.02em}";
+  html += ".tag{font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px}";
+  html += ".tOn{background:rgba(34,197,94,.22);color:#5cf08f}.tOff{background:rgba(239,68,68,.22);color:#ff8a8a}";
+  html += ".mini{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:12px}";
+  html += ".mini span{font-size:11px;text-align:center;padding:4px 0;border-radius:6px;color:#6b7383;background:var(--bg)}";
+  html += ".mini span.a{color:#e0d4ff;background:rgba(155,109,255,.35);font-weight:700}";
+  html += ".acts{display:flex;gap:8px;margin-top:14px}.acts>*{flex:1}.acts button{width:100%;margin:0}";
+  // Home page
+  html += ".hero{display:flex;justify-content:space-between;align-items:center;margin:8px 0 18px}";
+  html += ".hi{font-size:30px;font-weight:700;letter-spacing:-.02em}";
+  html += ".sub{color:var(--mu);font-size:14px;margin-top:3px}";
+  html += ".dot{width:10px;height:10px;border-radius:50%;background:var(--bad)}.dot.ok{background:var(--ok);box-shadow:0 0 10px var(--ok)}";
+  html += ".tile{width:100%;display:flex;justify-content:space-between;align-items:center;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px;margin:0 0 12px}";
+  html += ".tl{font-size:18px;font-weight:700}.ts{font-size:13px;color:var(--mu);margin-top:3px;font-weight:500}";
+  html += ".tile.lit{background:linear-gradient(135deg,#4a2f94,#1f1a33);border-color:#7c5ce0}";
+  html += ".sw{width:52px;height:30px;border-radius:999px;background:#454c5c;position:relative;flex:none;transition:background .2s}";
+  html += ".sw i{position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:left .2s}";
+  html += ".sw.on{background:var(--ac)}.sw.on i{left:25px}";
+  html += ".pill{font-size:13px;font-weight:600;padding:7px 14px;border-radius:999px;background:#313745}";
+  html += ".grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.grid .tile{display:block;margin:0}";
+  html += ".foot{display:flex;justify-content:flex-end;margin-top:28px}";
+  html += ".ghost{background:none;border:1px solid var(--line);color:var(--mu);font-size:12px;padding:7px 12px;font-weight:500}";
+  html += ".banner{display:flex;justify-content:space-between;align-items:center;border-color:#b91c1c;background:rgba(239,68,68,.18);color:#ffb4b4;font-weight:600}";
+  // Lockdown page
+  html += ".big{font-size:96px;font-weight:800;letter-spacing:-.04em;margin:6px 0;font-variant-numeric:tabular-nums}";
+  html += ".ico{width:84px;height:84px;margin:18px auto 14px;padding:18px;border-radius:50%}.ico svg{width:100%;height:100%;display:block}";
+  html += ".iAc{color:var(--ac);background:rgba(155,109,255,.16)}.iOk{color:#facc15;background:rgba(250,204,21,.14)}";
+  html += ".iBad{color:#ff8a8a;background:rgba(239,68,68,.16)}.iOk2{color:#5cf08f;background:rgba(34,197,94,.16)}.iMu{color:var(--mu);background:#262b36}";
+  html += ".st{font-size:26px;font-weight:700;letter-spacing:-.02em;margin:4px 0 6px}";
+  // Checkbox shown as a switch
+  html += ".tog{display:flex;justify-content:space-between;align-items:center;cursor:pointer;margin-top:18px}";
+  html += ".tog input{display:none}.tog input:checked+.sw{background:var(--ac)}.tog input:checked+.sw i{left:25px}";
+  html += "</style></head><body>";
+  if (backLink) html += "<a href='/' class='back'>&lsaquo; Home</a>";
+  return html;
+}
+
+// 24h -> "7:05 AM"
+String fmt12(int h, int m)
+{
+  String p = h >= 12 ? "PM" : "AM";
+  int h12 = h % 12;
+  if (h12 == 0) h12 = 12;
+  return String(h12) + ":" + (m < 10 ? "0" : "") + String(m) + " " + p;
+}
+
+// Finds the next enabled routine after the current minute (looks up to a week ahead).
+// Returns false if there isn't one or the time isn't synced.
+bool findNextRoutine(int &idx, int &dayOff)
+{
+  if (!timeSynced) return false;
+  struct tm t;
+  if (!getLocalTime(&t, 0)) return false;
+
+  int nowMin = t.tm_hour * 60 + t.tm_min;
+  long best = -1;
+  for (int off = 0; off <= 7; off++)
+  {
+    int wday = (t.tm_wday + off) % 7;
+    for (int i = 0; i < routineCount; i++)
+    {
+      Routine &r = routines[i];
+      if (!r.enabled || !(r.days & (1 << wday))) continue;
+      int rMin = r.hour * 60 + r.minute;
+      if (off == 0 && rMin <= nowMin) continue;  // already passed today
+      long when = off * 1440L + rMin;
+      if (best < 0 || when < best)
+      {
+        best = when;
+        idx = i;
+        dayOff = off;
+      }
+    }
+    if (best >= 0) break;  // earliest day with a routine found
+  }
+  return best >= 0;
+}
+
+// minutes -> "UTC+05:30"
+String tzLabel(int mins)
+{
+  char buf[12];
+  int a = abs(mins);
+  snprintf(buf, sizeof(buf), "UTC%c%02d:%02d", mins < 0 ? '-' : '+', a / 60, a % 60);
+  return String(buf);
+}
+
+// ======================= Routines =======================
+
+void loadRoutines()
+{
+  prefs.begin("routines", true);
+  routineCount = prefs.getInt("count", 0);
+  if (routineCount < 0 || routineCount > MAX_ROUTINES) routineCount = 0;
+  if (routineCount > 0) prefs.getBytes("list", routines, sizeof(Routine) * routineCount);
+  prefs.end();
+}
+
+void saveRoutines()
+{
+  prefs.begin("routines", false);
+  prefs.putInt("count", routineCount);
+  if (routineCount > 0) prefs.putBytes("list", routines, sizeof(Routine) * routineCount);
+  else prefs.remove("list");
+  prefs.end();
+}
+
+// Runs each routine once when its minute arrives
+void checkRoutines()
+{
+  if (!timeSynced) return;
+
+  struct tm t;
+  if (!getLocalTime(&t, 0)) return;
+
+  int nowMin = t.tm_hour * 60 + t.tm_min;
+  if (nowMin == lastRoutineMinute) return;  // already handled this minute
+  lastRoutineMinute = nowMin;
+
+  for (int i = 0; i < routineCount; i++)
+  {
+    Routine &r = routines[i];
+    if (!r.enabled) continue;
+    if (!(r.days & (1 << t.tm_wday))) continue;
+    if (r.hour * 60 + r.minute != nowMin) continue;
+
+    Serial.printf("Routine %d triggered\n", i);
+    if (r.action) turnOnLight();
+    else turnOffLight();
+  }
+}
+
+void redirectToRoutines()
+{
+  server.sendHeader("Location", "/routines");
+  server.send(303);
+}
+
+void handleRoutinesPage()
+{
+  String html = pageHeader("Routines", true);
+  html += "<h2>Routines</h2>";
+
+  // Are we editing one? (/routines?edit=N)
+  int editIdx = -1;
+  if (server.hasArg("edit"))
+  {
+    int e = server.arg("edit").toInt();
+    if (e >= 0 && e < routineCount) editIdx = e;
+  }
+  bool editing = editIdx >= 0;
+
+  // Values to prefill the form with (defaults for a new routine)
+  int fHour = 7, fMinute = 0, fAction = 1;
+  uint8_t fDays = 0x7F;
+  if (editing)
+  {
+    fHour = routines[editIdx].hour;
+    fMinute = routines[editIdx].minute;
+    fAction = routines[editIdx].action;
+    fDays = routines[editIdx].days;
+  }
+
+  // ---- Add / edit form, always on top ----
+  html += "<div class='card";
+  html += editing ? " editing" : "";
+  html += "'><h3>";
+  html += editing ? "Edit routine" : "Add routine";
+  html += "</h3>";
+
+  if (editing || routineCount < MAX_ROUTINES)
+  {
+    html += "<form method='POST' action='";
+    html += editing ? "/updateRoutine" : "/addRoutine";
+    html += "'>";
+    if (editing) html += "<input type='hidden' name='i' value='" + String(editIdx) + "'>";
+
+    char timeVal[6];
+    snprintf(timeVal, sizeof(timeVal), "%02d:%02d", fHour, fMinute);
+
+    html += "<div class='row'>";
+    html += "<input type='time' name='time' required value='";
+    html += timeVal;
+    html += "'>";
+    html += "<select name='action'>";
+    html += fAction ? "<option value='1' selected>Lights on</option><option value='0'>Lights off</option>"
+                    : "<option value='1'>Lights on</option><option value='0' selected>Lights off</option>";
+    html += "</select></div>";
+
+    html += "<div class='lbl'>Days</div><div class='days'>";
+    for (int d = 0; d < 7; d++)
+    {
+      html += "<label><input type='checkbox' name='d" + String(d) + "'";
+      if (fDays & (1 << d)) html += " checked";
+      html += "><span>";
+      html += dayNames[d];
+      html += "</span></label>";
+    }
+    html += "</div>";
+
+    if (editing)
+    {
+      html += "<div class='acts'>";
+      html += "<a href='/routines' style='flex:1'><button type='button' class='full' style='margin:0'>Cancel</button></a>";
+      html += "<button class='save' style='flex:1'>Save changes</button>";
+      html += "</div></form>";
+    }
+    else
+    {
+      html += "<button class='go full'>Add routine</button></form>";
+    }
+  }
+  else
+  {
+    html += "<p class='muted'>Max routines reached (" + String(MAX_ROUTINES) + "). Delete one to add more.</p>";
+  }
+  html += "</div>";
+
+  // ---- Existing routines, sorted by time ----
+  if (routineCount == 0) html += "<p class='muted'>No routines yet.</p>";
+
+  for (int i = 0; i < routineCount; i++)
+  {
+    Routine &r = routines[i];
+    html += "<div class='card";
+    html += r.enabled ? "" : " dim";
+    html += (i == editIdx) ? " editing" : "";
+    html += "'><div class='rt'><span class='tm'>";
+    html += fmt12(r.hour, r.minute);
+    html += "</span><span class='tag ";
+    html += r.action ? "tOn'>Lights ON" : "tOff'>Lights OFF";
+    html += "</span></div>";
+
+    // Active days highlighted
+    html += "<div class='mini'>";
+    for (int d = 0; d < 7; d++)
+    {
+      html += (r.days & (1 << d)) ? "<span class='a'>" : "<span>";
+      html += dayNames[d];
+      html += "</span>";
+    }
+    html += "</div>";
+
+    String idx = String(i);
+    html += "<div class='acts'>";
+    html += "<form method='GET' action='/routines'><input type='hidden' name='edit' value='" + idx + "'><button class='save'>Edit</button></form>";
+    html += "<form method='POST' action='/toggleRoutine'><input type='hidden' name='i' value='" + idx + "'><button>";
+    html += r.enabled ? "Disable" : "Enable";
+    html += "</button></form>";
+    html += "<form method='POST' action='/deleteRoutine' onsubmit=\"return confirm('Delete this routine?')\"><input type='hidden' name='i' value='" + idx + "'><button class='del'>Delete</button></form>";
+    html += "</div></div>";
+  }
+
+  html += "</body></html>";
+  server.send(200, "text/html", html);
+}
+
+// Reads time / action / days from the submitted form. Returns false if the time is invalid.
+bool readRoutineForm(Routine &r)
+{
+  if (!server.hasArg("time")) return false;
+  String t = server.arg("time");  // "HH:MM", 24h, from the time picker
+  int colon = t.indexOf(':');
+  if (colon <= 0) return false;
+
+  int h = t.substring(0, colon).toInt();
+  int m = t.substring(colon + 1).toInt();
+  if (h < 0 || h > 23 || m < 0 || m > 59) return false;
+
+  r.hour = h;
+  r.minute = m;
+  r.days = 0;
+  for (int d = 0; d < 7; d++)
+  {
+    if (server.hasArg("d" + String(d))) r.days |= (1 << d);
+  }
+  if (r.days == 0) r.days = 0x7F;  // no days ticked = every day
+  r.action = server.arg("action").toInt() ? 1 : 0;
+  r.enabled = 1;
+  return true;
+}
+
+// Inserts in time order so the list reads top to bottom through the day
+void insertRoutineSorted(const Routine &r)
+{
+  int pos = routineCount;
+  int key = r.hour * 60 + r.minute;
+  while (pos > 0 && routines[pos - 1].hour * 60 + routines[pos - 1].minute > key)
+  {
+    routines[pos] = routines[pos - 1];
+    pos--;
+  }
+  routines[pos] = r;
+  routineCount++;
+}
+
+void removeRoutineAt(int i)
+{
+  for (int j = i; j < routineCount - 1; j++) routines[j] = routines[j + 1];
+  routineCount--;
+}
+
+void handleAddRoutine()
+{
+  Routine r;
+  if (routineCount < MAX_ROUTINES && readRoutineForm(r))
+  {
+    insertRoutineSorted(r);
+    saveRoutines();
+  }
+  redirectToRoutines();
+}
+
+void handleUpdateRoutine()
+{
+  int i = server.arg("i").toInt();
+  Routine r;
+  if (server.hasArg("i") && i >= 0 && i < routineCount && readRoutineForm(r))
+  {
+    r.enabled = routines[i].enabled;  // editing keeps its enabled/disabled state
+    removeRoutineAt(i);
+    insertRoutineSorted(r);           // re-sort in case the time changed
+    saveRoutines();
+  }
+  redirectToRoutines();
+}
+
+void handleDeleteRoutine()
+{
+  int i = server.arg("i").toInt();
+  if (server.hasArg("i") && i >= 0 && i < routineCount)
+  {
+    removeRoutineAt(i);
+    saveRoutines();
+  }
+  redirectToRoutines();
+}
+
+void handleToggleRoutine()
+{
+  int i = server.arg("i").toInt();
+  if (server.hasArg("i") && i >= 0 && i < routineCount)
+  {
+    routines[i].enabled = !routines[i].enabled;
+    saveRoutines();
+  }
+  redirectToRoutines();
+}
+
+// ======================= Time settings =======================
+
+void loadTimeConfig()
+{
+  prefs.begin("timecfg", true);
+  tzOffsetMin = prefs.getInt("tz", 120);  // default UTC+2 (Cairo)
+  dstOn = prefs.getBool("dst", false);
+  prefs.end();
+}
+
+void saveTimeConfig()
+{
+  prefs.begin("timecfg", false);
+  prefs.putInt("tz", tzOffsetMin);
+  prefs.putBool("dst", dstOn);
+  prefs.end();
+}
+
+// Pushes the current timezone + DST into the ESP32's clock
+void applyTimeConfig()
+{
+  configTime((long)tzOffsetMin * 60, dstOn ? 3600 : 0, ntpServer);
+  lastRoutineMinute = -1;  // the local minute just changed meaning, re-evaluate
+}
+
+void handleTimePage()
+{
+  String html = pageHeader("Time Settings", true);
+  html += "<h2>Time</h2>";
+
+  // Current time readout
+  struct tm t;
+  html += "<div class='card'><h3>Now</h3>";
+  if (timeSynced && getLocalTime(&t, 0))
+  {
+    html += "<div class='tm'>";
+    html += fmt12(t.tm_hour, t.tm_min);
+    html += "</div><div class='sub'>";
+    html += dayNames[t.tm_wday];
+    html += " &middot; ";
+  }
+  else
+  {
+    html += "<div class='tm'>--:--</div><div class='sub'>Not synced yet (needs WiFi) &middot; ";
+  }
+  html += tzLabel(tzOffsetMin + (dstOn ? 60 : 0));
+  html += "</div></div>";
+
+  // Settings form
+  html += "<div class='card'><h3>Settings</h3><form method='POST' action='/setTime'>";
+  html += "<div class='lbl' style='margin-top:0'>Timezone</div><select name='tz'>";
+  for (int i = 0; i < TZ_COUNT; i++)
+  {
+    html += "<option value='" + String(tzOffsets[i]) + "'";
+    if (tzOffsets[i] == tzOffsetMin) html += " selected";
+    html += ">";
+    html += tzLabel(tzOffsets[i]);
+    if (tzOffsets[i] == 120) html += " (Cairo)";
+    html += "</option>";
+  }
+  html += "</select>";
+  html += "<label class='tog'><div><div class='tl' style='font-size:15px'>Daylight saving</div><div class='ts'>Adds 1 hour</div></div>";
+  html += "<input type='checkbox' name='dst'";
+  if (dstOn) html += " checked";
+  html += "><span class='sw'><i></i></span></label>";
+  html += "<button class='save full'>Save</button>";
+  html += "</form></div>";
+
+  html += "</body></html>";
+  server.send(200, "text/html", html);
+}
+
+void handleSetTime()
+{
+  if (server.hasArg("tz"))
+  {
+    int tz = server.arg("tz").toInt();
+
+    // Only accept offsets from the list
+    for (int i = 0; i < TZ_COUNT; i++)
+    {
+      if (tzOffsets[i] == tz)
+      {
+        tzOffsetMin = tz;
+        break;
+      }
+    }
+    dstOn = server.hasArg("dst");  // unticked checkboxes aren't sent at all
+
+    saveTimeConfig();
+    applyTimeConfig();
+  }
+  server.sendHeader("Location", "/time");
+  server.send(303);
+}
+
+void setup()
+{
   pinMode(A, OUTPUT);
   pinMode(B, OUTPUT);
   pinMode(C, OUTPUT);
@@ -218,6 +872,11 @@ void setup() {
   digitalWrite(RLED, 1);
 
   Serial.begin(9600);
+
+  // Load saved settings before WiFi, since connecting applies the time config
+  loadTimeConfig();
+  loadRoutines();
+
   WiFi.begin(ssid, password);
   WIFIHandle();
 
@@ -227,14 +886,21 @@ void setup() {
   server.on("/acToggle", HTTP_POST, handleACToggle);
   server.on("/lightOn", HTTP_POST, handleLightOn);
   server.on("/lightOff", HTTP_POST, handleLightOff);
-  server.on("/setSchedule", HTTP_POST, handleSetSchedule);
-  server.begin();
+  server.on("/lockdown", HTTP_POST, handleLockdownStart);
+  server.on("/lockdown", HTTP_GET, handleLockdownPage);
+  server.on("/cancelLockdown", HTTP_POST, handleCancelLockdown);
+  server.on("/deactivateLockdown", HTTP_POST, handleDeactivateLockdown);
+  server.on("/lockStatus", HTTP_GET, handleLockStatus);
 
-  // Load Time
-  prefs.begin("schedule", false);
-  scheduleHour = prefs.getInt("hour", 7);  // 7 is the default if nothing saved yet
-  scheduleMinute = prefs.getInt("minute", 0);
-  prefs.end();
+  server.on("/routines", HTTP_GET, handleRoutinesPage);
+  server.on("/addRoutine", HTTP_POST, handleAddRoutine);
+  server.on("/updateRoutine", HTTP_POST, handleUpdateRoutine);
+  server.on("/deleteRoutine", HTTP_POST, handleDeleteRoutine);
+  server.on("/toggleRoutine", HTTP_POST, handleToggleRoutine);
+
+  server.on("/time", HTTP_GET, handleTimePage);
+  server.on("/setTime", HTTP_POST, handleSetTime);
+  server.begin();
 
   acServo.attach(ACServoPin);
   lightServo.attach(lightServoPin);
@@ -247,63 +913,45 @@ void setup() {
   acServo.write(110);
 }
 
-void loop() {
+void loop()
+{
   server.handleClient();
   WIFIHandle();
+#if MOTION_DEBUG
+  motionDebug();
+#endif
   systemOn();
-  checkSchedule();
+  checkRoutines();
 }
 
 //System function
-void systemOn() {
+void systemOn()
+{
   //If reciever detected
-  if (IrReceiver.decode()) {
-    if (IrReceiver.decodedIRData.decodedRawData == 0xBA45FF00) {
-      if (!lightOn) {
+  if (IrReceiver.decode())
+  {
+    if (IrReceiver.decodedIRData.decodedRawData == 0xBA45FF00)
+    {
+      if (!lightOn)
+      {
         turnOnLight();
-      } else {
+      }
+      else
+      {
         turnOffLight();
       }
-    } else if (IrReceiver.decodedIRData.decodedRawData == 0xB847FF00)
+    }
+    else if (IrReceiver.decodedIRData.decodedRawData == 0xB847FF00)
       toggleAC();
     delay(100);
     IrReceiver.resume();
   }
 
-  // If button is pressed change mode to not in room and turn off the lights and issue a 9 second countdown
-  if (digitalRead(button)) {
-    inRoom = 0;
-    turnOffLight();
-
-    // Wait for the first press to be released so it isn't mistaken for the abort press
-    while (digitalRead(button))
-      delay(10);
-    delay(50);  // debounce
-
-    bool aborted = false;
-    for (int countdown = 9; countdown >= 0 && !aborted; countdown--) {
-      printNum(countdown);
-
-      unsigned long start = millis();
-      while (millis() - start < 1000) {
-        if (digitalRead(button)) {
-          aborted = true;
-          break;
-        }
-        delay(10);
-      }
-    }
-
-    printNum(-1);  // clear the 7 segment
-
-    if (aborted) {
-      inRoom = 1;
-      turnOnLight();
-
-      while (digitalRead(button))
-        delay(10);
-      delay(50);
-    }
+  // Button pressed or lockdown requested from the web page
+  if (digitalRead(button) || remoteLockdown)
+  {
+    remoteLockdown = false;
+    startLockdown();
   }
 
   // Motion sensing logic
@@ -314,48 +962,96 @@ void systemOn() {
   }
 }
 
-// Checks if time to turn on lights
-void checkSchedule() {
-  if (!timeSynced || !scheduleEnabled) return;
+// Lockdown: mark not in room, turn off the lights and run a 9 second countdown.
+// The button or the web page's Cancel aborts it. Motion on 5 or 0 restarts it.
+// The web server keeps running during the countdown so the phone can watch and cancel.
+void startLockdown()
+{
+  remoteLockdown = false;
+  cancelLockdownReq = false;
+  lockdownActive = true;
+  lockdownResult = 0;
 
-  struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 0)) return;  // non-blocking, 0ms timeout
+  inRoom = 0;
+  turnOffLight();
 
-  int currentMinute = timeinfo.tm_hour * 60 + timeinfo.tm_min;
-  int targetMinute = scheduleHour * 60 + scheduleMinute;
+  // Wait for the first press to be released so it isn't mistaken for the abort press
+  while (digitalRead(button))
+  {
+    server.handleClient();
+    delay(10);
+  }
+  delay(50);  // debounce
 
-  // Reset the fired flag once we're past the target minute
-  if (currentMinute != targetMinute) {
-    scheduleFiredThisMinute = false;
+  bool aborted = false;
+  int countdown = 9;
+  while (countdown >= 0 && !aborted)
+  {
+    lockdownCount = countdown;
+    printNum(countdown);
+
+    // Wait 1 second while watching the button and the web page (abort)
+    unsigned long start = millis();
+    while (millis() - start < 1000)
+    {
+      server.handleClient();
+      if (digitalRead(button) || cancelLockdownReq)
+      {
+        aborted = true;
+        break;
+      }
+      delay(10);
+    }
+    if (aborted) break;
+
+    // Every 5 seconds (on 5 and 0) check for motion. If someone's still moving, restart.
+    if (countdown % 5 == 0 && digitalRead(motionSensor))
+    {
+      Serial.println("Motion during countdown, restarting");
+      countdown = 9;
+      continue;
+    }
+    countdown--;
   }
 
-  if (currentMinute == targetMinute && !scheduleFiredThisMinute) {
-    Serial.println("Schedule triggered — turning on light");
+  printNum(-1);  // clear the 7 segment
+
+  lockdownActive = false;
+  lockdownCount = -1;
+  lockdownResult = aborted ? 2 : 1;
+  cancelLockdownReq = false;
+  remoteLockdown = false;  // ignore any start request that came in during the countdown
+
+  if (aborted)
+  {
+    inRoom = 1;
     turnOnLight();
-    scheduleFiredThisMinute = true;
-  }
-}
 
-// Helper to convert stored 24h to 12h for display
-String formatTime12h() {
-  int h = scheduleHour;
-  String period = h >= 12 ? "PM" : "AM";
-  if (h == 0) h = 12;
-  else if (h > 12) h -= 12;
-  return String(h) + ":" + (scheduleMinute < 10 ? "0" : "") + String(scheduleMinute) + " " + period;
+    while (digitalRead(button))
+    {
+      server.handleClient();
+      delay(10);
+    }
+    delay(50);
+  }
 }
 
 //Toggles room lights
-void toggleLight() {
-  if (!lightOn) {
+void toggleLight()
+{
+  if (!lightOn)
+  {
     turnOnLight();
-  } else {
+  }
+  else
+  {
     turnOffLight();
   }
 }
 
 //Turns on room lights
-void turnOnLight() {
+void turnOnLight()
+{
   lightServo.write(75);
   delay(200);
   lightServo.write(110);
@@ -363,7 +1059,8 @@ void turnOnLight() {
 }
 
 //Turns off room lights
-void turnOffLight() {
+void turnOffLight()
+{
   lightServo.write(145);
   delay(200);
   lightServo.write(110);
@@ -371,13 +1068,15 @@ void turnOffLight() {
 }
 
 //Toggles AC
-void pressACServo() {
+void pressACServo()
+{
   acServo.write(75);
   delay(100);
   acServo.write(110);
 }
 
-void toggleAC() {
+void toggleAC()
+{
   if (acPending && millis() - lastACPress < AC_DELAY_MS)
   {
     // Any toggle within 3.5s of the previous toggle is a single press
@@ -396,8 +1095,10 @@ void toggleAC() {
 }
 
 //Prints number on 7 segment
-void printNum(int num) {
-  switch (num) {
+void printNum(int num)
+{
+  switch (num)
+  {
     case 0:
       digitalWrite(A, 1);
       digitalWrite(B, 1);
@@ -501,8 +1202,10 @@ void printNum(int num) {
 }
 
 // Call this function to get hex code of the remote button
-void read() {
-  if (IrReceiver.decode()) {
+void read()
+{
+  if (IrReceiver.decode())
+  {
     Serial.print("Data: ");
     Serial.println(IrReceiver.decodedIRData.decodedRawData, HEX);
     delay(100);
