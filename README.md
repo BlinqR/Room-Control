@@ -1,6 +1,6 @@
 # Room Control
 
-An ESP32-based smart room controller. It switches the room light and the AC using servos, and can be controlled from a web page, an IR remote, a physical button, a motion sensor, or a daily schedule.
+An ESP32-based smart room controller. It switches the room light and the AC using servos, and can be controlled from a web dashboard, an IR remote, a physical button, a motion sensor, or scheduled routines.
 
 ## Board versions
 
@@ -13,11 +13,15 @@ Everything below describes mk1.
 
 ## Features
 
-- **Web interface:** toggle the light and the AC from any device on your network, and set the daily auto-on time for the light.
+- **Web dashboard:** a dark, mobile-friendly interface for any device on your network. Toggle the light and the AC, see the next routine, and get to the Routines, Time and Lockdown pages.
+- **Routines:** schedule as many as 10 light events. Each one has a time, the days of the week it runs, and whether it turns the light on or off. You can add, edit, enable/disable and delete routines from the web page. They're stored in flash and survive power loss.
+- **Time settings page:** pick your timezone (including half-hour and 45-minute offsets) and turn daylight saving time on or off from the browser. Time comes from an NTP server, and the settings are saved in flash.
+- **Lockdown (leave-room mode):** start it with the physical button or from the web dashboard. The light turns off and a 9-second countdown shows on the 7-segment display.
+  - **Motion-aware countdown:** at 5 and at 0 the sensor is checked. If there's still motion (you haven't left yet, or the sensor is still holding from your last movement), the countdown restarts from 9. This stops the light turning back on straight after the countdown.
+  - **Cancel or deactivate from anywhere:** press the button again during the countdown, or use the lockdown page on your phone. You can cancel during the countdown, and once the room is locked you can deactivate it.
+  - **Live status page:** shows the countdown in real time, then the room's state: locked, someone came back in, cancelled or deactivated.
+  - **Auto-unlock:** once the room is locked, motion turns the light back on (someone coming back in).
 - **IR remote:** toggle the light and the AC with a remote control.
-- **Leave-room button:** press it on your way out. The light turns off and a 9-second countdown shows on a 7-segment display. Press the button again during the countdown to cancel and turn the light back on.
-- **Motion sensing:** after you leave, the light turns on again when motion is detected (someone coming back in).
-- **Scheduled light-on:** the light turns on at a set time every day, using time from an NTP server. The schedule is saved in flash memory and survives power loss.
 - **AC toggle handling:** the AC takes about 3.3 seconds to apply a toggle. Toggling again inside that window sends a single servo press instead of a double press, and every toggle restarts the window.
 - **Status LEDs:** the red LED is on while WiFi is disconnected. Both LEDs give short blink patterns when WiFi connects or drops.
 
@@ -54,32 +58,44 @@ Everything below describes mk1.
 2. Install these libraries from the Library Manager:
    - **ESP32Servo**
    - **IRremote**
-3. Open `firmware/mk1/Room_Control_mk1/Room_Control_mk1.ino` and set your WiFi credentials at the top of the file:
+3. Open `firmware/mk1/Room_Control.ino` and set your WiFi credentials at the top of the file:
    ```cpp
    #define WIFI_SSID     "YOUR_WIFI_SSID"
    #define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
    ```
-4. Set your time zone offset if you're not in UTC+3:
-   ```cpp
-   const long gmtOffset_sec = 10800;   // UTC+3
-   const int daylightOffset_sec = 0;   // no automatic DST handling
-   ```
-5. Upload the sketch and open the Serial Monitor at 9600 baud. Once the board connects to WiFi, use its IP address to open the web interface.
+4. Upload the sketch and open the Serial Monitor at 9600 baud. Once the board connects to WiFi, open its IP address in a browser.
+5. Go to **Time** on the dashboard and set your timezone and DST. The default is UTC+2 (Cairo) with DST off.
 
 ## Usage
 
-### Web interface
+### Web dashboard
 
 Open the board's IP address in a browser.
 
+- **Home:** the light switch tile, the AC tile, an "Up next" card with the next routine, links to Routines and Time, and a small Lockdown button in the corner. A banner shows while a lockdown is running or the room is locked.
+- **Routines:** the add/edit form is always at the top and your routines are listed below it, sorted by time. Tap **Edit** to load a routine into the form, or **Disable** / **Delete** to manage it. If you leave every day unticked, the routine runs every day.
+- **Time:** shows the current time and active UTC offset, and lets you change the timezone and DST.
+- **Lockdown:** a live countdown with a Cancel button. Once it finishes it shows "Lockdown active" with a Deactivate button.
+
 | Route | Method | Action |
 |---|---|---|
-| `/` | GET | Control page |
+| `/` | GET | Home dashboard |
 | `/lightToggle` | POST | Toggle the light |
 | `/lightOn` | POST | Turn the light on |
 | `/lightOff` | POST | Turn the light off |
 | `/acToggle` | POST | Toggle the AC |
-| `/setSchedule` | POST | Set the daily auto-on time |
+| `/routines` | GET | Routines page (`?edit=N` opens routine N in the form) |
+| `/addRoutine` | POST | Add a routine (`time`, `action`, `d0`–`d6`) |
+| `/updateRoutine` | POST | Save changes to routine `i` |
+| `/toggleRoutine` | POST | Enable or disable routine `i` |
+| `/deleteRoutine` | POST | Delete routine `i` |
+| `/time` | GET | Time settings page |
+| `/setTime` | POST | Save the timezone (`tz`, minutes from UTC) and DST (`dst`) |
+| `/lockdown` | GET | Lockdown status page |
+| `/lockdown` | POST | Start a lockdown (ignored if one is running or the room is already locked) |
+| `/cancelLockdown` | POST | Cancel the countdown |
+| `/deactivateLockdown` | POST | End a lockdown once the room is locked and turn the light on |
+| `/lockStatus` | GET | JSON status: `active`, `count`, `result`, `inRoom` |
 
 ### IR remote
 
@@ -90,16 +106,17 @@ Open the board's IP address in a browser.
 
 To use a different remote or button, call the `read()` helper in `loop()`, press the button, and read its code from the Serial Monitor. Then replace the code in `systemOn()`. The codes for the remote used in this project are listed in a comment at the bottom of the sketch.
 
-### Leave-room button
+### Lockdown
 
-1. Press the button when leaving the room. The light turns off and the display counts down from 9.
-2. Press the button again before it reaches 0 to cancel and turn the light back on.
-3. After you've left, motion in the room turns the light back on.
+1. Press the button when leaving, or tap **Lockdown** on the dashboard and confirm. The light turns off and the display counts down from 9.
+2. If the sensor still sees motion at 5 or at 0, the countdown restarts from 9.
+3. To cancel, press the button again before it reaches 0, or tap **Cancel lockdown** on the lockdown page. The light turns back on.
+4. When the countdown finishes, the room is locked. Motion in the room turns the light back on. **Deactivate lockdown** on the lockdown page does the same thing remotely.
 
 ## Known limitations
 
-- The countdown blocks the main loop, so the web server, IR remote and schedule don't respond until it finishes.
 - The web interface has no authentication, so anyone on your network can use it.
-- Motion sensors often hold their output high for a few seconds after the last movement. If the light turns back on right after the countdown ends, add a short `delay()` after the countdown finishes.
-- Daylight saving time isn't handled automatically. Change `gmtOffset_sec` by hand when it changes.
+- If the PIR's hold-time potentiometer is set high, the sensor stays high long after you leave and the countdown keeps restarting. Turn the hold time down if it never finishes.
+- The IR remote isn't read during the lockdown countdown. The web interface keeps working.
+- DST isn't switched automatically. Toggle it on the Time page when the clocks change.
 - GPIO 35 (motion sensor) has no pull-down resistor on the mk1 board, and the ESP32 has no internal pull-downs on that pin. If the sensor wire loses contact, the pin floats and can trigger the light. Solder a 10 kΩ resistor between the signal and ground pads of the sensor connector to fix this.
