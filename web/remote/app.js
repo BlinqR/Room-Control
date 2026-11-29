@@ -76,7 +76,7 @@ function savedLogin()
 
 function connect(login)
 {
-  client = mqtt.connect('wss://' + login.host + ':8884/mqtt', {
+  client = mqtt.connect('wss://' + login.host + ':8084/mqtt', {
     username: login.user,
     password: login.pass,
     clientId: 'rc-web-' + Math.random().toString(16).slice(2, 10),
@@ -143,7 +143,7 @@ function loginView()
   app.innerHTML =
     "<div class='hero'><div><div class='hi'>Room Control</div><div class='sub'>Sign in to your broker</div></div></div>" +
     "<form class='card' id='lf'>" +
-    "<div class='lbl' style='margin-top:0'>Cluster URL</div><input id='host' placeholder='abc123.s1.eu.hivemq.cloud' required>" +
+    "<div class='lbl' style='margin-top:0'>Broker address</div><input id='host' placeholder='xxxx.ala.eu-central-1.emqxsl.com' required>" +
     "<div class='lbl'>Username</div><input id='user' autocomplete='username' required>" +
     "<div class='lbl'>Password</div><input id='pass' type='password' autocomplete='current-password' required>" +
     "<div class='err'>" + loginError + "</div>" +
