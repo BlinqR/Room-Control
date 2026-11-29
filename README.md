@@ -6,10 +6,24 @@ An ESP32-based smart room controller. It switches the room light and the AC usin
 
 | Version | Status | Firmware | Hardware |
 |---|---|---|---|
-| mk1 | Current | [firmware/mk1](firmware/mk1) | [hardware/mk1](hardware/mk1) |
+| mk1 | Current | [firmware/mk1-local](firmware/mk1-local) (local) · [firmware/mk1-remote](firmware/mk1-remote) (remote, in development) | [hardware/mk1](hardware/mk1) |
 | mk2 | In development (adds a TFT display) | [firmware/mk2](firmware/mk2) | — |
 
-Everything below describes mk1.
+## Local or Remote: which one do I want?
+
+mk1 comes in two firmware versions. Both run on the same hardware and have the same features. The only difference is where you can control the room from.
+
+| | **Local** (recommended) | **Remote** (in development) |
+|---|---|---|
+| Control from | Devices on the same WiFi as the board | Anywhere with internet |
+| Setup | Set WiFi, upload, done | Also needs a free HiveMQ Cloud account and the hosted dashboard |
+| Extra accounts | None | HiveMQ Cloud (free) |
+| Dashboard | Served by the board | Hosted online (GitHub Pages), same look |
+| Folder | [firmware/mk1-local](firmware/mk1-local) | [firmware/mk1-remote](firmware/mk1-remote) + [web/remote](web/remote) |
+
+**Not sure? Use Local.** It's the simplest to set up and covers most rooms. Pick Remote only if you want to control the room while you're away, or your network doesn't let you reach the board directly.
+
+Everything below describes mk1 Local. Remote setup lives in its own folder.
 
 ## Features
 
@@ -58,7 +72,7 @@ Everything below describes mk1.
 2. Install these libraries from the Library Manager:
    - **ESP32Servo**
    - **IRremote**
-3. Open `firmware/mk1/Room_Control.ino` and set your WiFi credentials at the top of the file:
+3. Open `firmware/mk1-local/Room_Control.ino` and set your WiFi credentials at the top of the file:
    ```cpp
    #define WIFI_SSID     "YOUR_WIFI_SSID"
    #define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
