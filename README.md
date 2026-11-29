@@ -16,8 +16,8 @@ mk1 comes in two firmware versions. Both run on the same hardware and have the s
 | | **Local** (recommended) | **Remote** (beta) |
 |---|---|---|
 | Control from | Devices on the same WiFi as the board | Anywhere with internet |
-| Setup | Set WiFi, upload, done | Also needs a free HiveMQ Cloud account and the hosted dashboard |
-| Extra accounts | None | HiveMQ Cloud (free) |
+| Setup | Set WiFi, upload, done | Also needs a free EMQX Cloud account and the hosted dashboard |
+| Extra accounts | None | EMQX Cloud Serverless (free) |
 | Dashboard | Served by the board | Hosted online (GitHub Pages), same look |
 | Folder | [firmware/mk1-local](firmware/mk1-local) | [firmware/mk1-remote](firmware/mk1-remote) + [web/remote](web/remote) |
 
