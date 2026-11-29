@@ -6,14 +6,14 @@ An ESP32-based smart room controller. It switches the room light and the AC usin
 
 | Version | Status | Firmware | Hardware |
 |---|---|---|---|
-| mk1 | Current | [firmware/mk1-local](firmware/mk1-local) (local) · [firmware/mk1-remote](firmware/mk1-remote) (remote, in development) | [hardware/mk1](hardware/mk1) |
+| mk1 | Current | [firmware/mk1-local](firmware/mk1-local) (local) · [firmware/mk1-remote](firmware/mk1-remote) (remote, beta) | [hardware/mk1](hardware/mk1) |
 | mk2 | In development (adds a TFT display) | [firmware/mk2](firmware/mk2) | — |
 
 ## Local or Remote: which one do I want?
 
 mk1 comes in two firmware versions. Both run on the same hardware and have the same features. The only difference is where you can control the room from.
 
-| | **Local** (recommended) | **Remote** (in development) |
+| | **Local** (recommended) | **Remote** (beta) |
 |---|---|---|
 | Control from | Devices on the same WiFi as the board | Anywhere with internet |
 | Setup | Set WiFi, upload, done | Also needs a free HiveMQ Cloud account and the hosted dashboard |
@@ -32,7 +32,7 @@ Everything below describes mk1 Local. Remote setup lives in its own folder.
 - **Time settings page:** pick your timezone (including half-hour and 45-minute offsets) and turn daylight saving time on or off from the browser. Time comes from an NTP server, and the settings are saved in flash.
 - **Lockdown (leave-room mode):** start it with the physical button or from the web dashboard. The light turns off and a 9-second countdown shows on the 7-segment display.
   - **Motion-aware countdown:** at 5 and at 0 the sensor is checked. If there's still motion (you haven't left yet, or the sensor is still holding from your last movement), the countdown restarts from 9. This stops the light turning back on straight after the countdown.
-  - **Cancel or deactivate from anywhere:** press the button again during the countdown, or use the lockdown page on your phone. You can cancel during the countdown, and once the room is locked you can deactivate it.
+  - **Cancel or deactivate from anywhere:** press the button again during the countdown, or use the lockdown page on your phone. You can cancel during the countdown, and once the room is locked you can deactivate it from the page or by pressing the button.
   - **Live status page:** shows the countdown in real time, then the room's state: locked, someone came back in, cancelled or deactivated.
   - **Auto-unlock:** once the room is locked, motion turns the light back on (someone coming back in).
 - **IR remote:** toggle the light and the AC with a remote control.
@@ -125,11 +125,11 @@ To use a different remote or button, call the `read()` helper in `loop()`, press
 1. Press the button when leaving, or tap **Lockdown** on the dashboard and confirm. The light turns off and the display counts down from 9.
 2. If the sensor still sees motion at 5 or at 0, the countdown restarts from 9.
 3. To cancel, press the button again before it reaches 0, or tap **Cancel lockdown** on the lockdown page. The light turns back on.
-4. When the countdown finishes, the room is locked. Motion in the room turns the light back on. **Deactivate lockdown** on the lockdown page does the same thing remotely.
+4. When the countdown finishes, the room is locked. Motion in the room turns the light back on. Pressing the button or tapping **Deactivate lockdown** on the lockdown page does the same thing.
 
 ## Known limitations
 
-- The web interface has no authentication, so anyone on your network can use it.
+- The web interface has no authentication, so anyone on your network can use it. (mk1 Remote adds a password.)
 - If the PIR's hold-time potentiometer is set high, the sensor stays high long after you leave and the countdown keeps restarting. Turn the hold time down if it never finishes.
 - The IR remote isn't read during the lockdown countdown. The web interface keeps working.
 - DST isn't switched automatically. Toggle it on the Time page when the clocks change.
