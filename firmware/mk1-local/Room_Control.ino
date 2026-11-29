@@ -67,7 +67,7 @@ bool remoteLockdown = false;     // start requested from the web page
 bool cancelLockdownReq = false;  // cancel requested from the web page
 bool lockdownActive = false;     // countdown currently running
 int lockdownCount = -1;          // number currently on the 7 segment
-int lockdownResult = 0;          // 0 = none yet, 1 = finished, 2 = cancelled, 3 = deactivated from the web
+int lockdownResult = 0;          // 0 = none yet, 1 = finished, 2 = cancelled, 3 = deactivated (web or button)
 
 // ---------------- Routines ----------------
 struct Routine
@@ -291,14 +291,20 @@ void handleCancelLockdown()
 // Ends an active lockdown (room locked, waiting for motion) from the phone
 void handleDeactivateLockdown()
 {
+  deactivateLockdown();
+  server.sendHeader("Location", "/lockdown");
+  server.send(303);
+}
+
+// Ends a lockdown once the room is locked (from the web page or the button)
+void deactivateLockdown()
+{
   if (!lockdownActive && !inRoom)
   {
     inRoom = 1;
     turnOnLight();
     lockdownResult = 3;
   }
-  server.sendHeader("Location", "/lockdown");
-  server.send(303);
 }
 
 // Live status for the lockdown page
@@ -360,7 +366,7 @@ void handleLockdownPage()
   html += "m.textContent='Motion on 5 or 0 restarts the count.';cf.style.display='block';hb.style.display='none';db.style.display='none';return;}";
   html += "cf.style.display='none';hb.style.display='block';db.style.display=(s.result==1&&!s.inRoom)?'block':'none';";
   // result 1 = countdown finished: the room stays locked until someone walks back in
-  html += "if(s.result==1&&!s.inRoom){icon('lock','iAc');t.textContent='Lockdown active';m.textContent='Lights turn on when someone walks in.';}";
+  html += "if(s.result==1&&!s.inRoom){icon('lock','iAc');t.textContent='Lockdown active';m.textContent='Walk in or press the button to unlock.';}";
   html += "else if(s.result==1){icon('bulb','iOk');t.textContent='Welcome back';m.textContent='Someone came back in, lights are on.';}";
   html += "else if(s.result==3){icon('unlock','iOk2');t.textContent='Lockdown deactivated';m.textContent='Lights are back on.';}";
   html += "else if(s.result==2){icon('x','iBad');t.textContent='Lockdown cancelled';m.textContent='Lights are back on.';}";
@@ -945,6 +951,20 @@ void systemOn()
       toggleAC();
     delay(100);
     IrReceiver.resume();
+  }
+
+  // Button while the room is locked ends the lockdown
+  if (digitalRead(button) && !inRoom)
+  {
+    deactivateLockdown();
+
+    // wait for release so it doesn't start a new lockdown
+    while (digitalRead(button))
+    {
+      server.handleClient();
+      delay(10);
+    }
+    delay(50);
   }
 
   // Button pressed or lockdown requested from the web page
