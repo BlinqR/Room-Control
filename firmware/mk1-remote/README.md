@@ -1,6 +1,6 @@
 # mk1 Remote
 
-> **Status: in development.** There's no firmware in this folder yet. Use [mk1 Local](../mk1-local) for now.
+> **Status: beta.** It hasn't been tested on real hardware yet. If you just want something that works, use [mk1 Local](../mk1-local).
 
 Same features and hardware as [mk1 Local](../mk1-local), plus control from **anywhere with internet**, not just your home WiFi.
 
@@ -8,21 +8,68 @@ Same features and hardware as [mk1 Local](../mk1-local), plus control from **any
 
 ## How it works
 
-- The board connects out to a free MQTT broker ([HiveMQ Cloud](https://www.hivemq.com/products/mqtt-cloud-broker/)).
-- The dashboard is hosted online on GitHub Pages ([web/remote](../../web/remote)) and has the same look as the local one.
-- When you tap a button, the dashboard sends the command through the broker to the board, and status comes back the same way.
+- The board connects out to a free MQTT broker ([HiveMQ Cloud](https://www.hivemq.com/products/mqtt-cloud-broker/)) over TLS.
+- The dashboard is hosted on GitHub Pages ([web/remote](../../web/remote)) and has the same look as the local one.
+- When you tap a button, the dashboard sends the command through the broker to the board. The board publishes its state back the same way.
 - Because the board connects out, you don't need port forwarding or a public IP.
+- The board's own local dashboard still works on your WiFi, now behind a password.
 
-## What you'll need
+## Setup
 
-- Everything from mk1 Local
-- A free HiveMQ Cloud account with a cluster and a username/password
-- Your broker details added to the sketch
+### 1. HiveMQ Cloud
+
+1. Make a free account at [console.hivemq.cloud](https://console.hivemq.cloud) and create a **Serverless (Free)** cluster.
+2. Open the cluster and copy its **cluster URL** (like `abc123.s1.eu.hivemq.cloud`).
+3. Under **Access Management**, add a username and password. You'll use them on the board and on the dashboard.
+
+### 2. Board
+
+1. Install these libraries from the Library Manager:
+   - **ESP32Servo**
+   - **IRremote**
+   - **PubSubClient** (by Nick O'Leary)
+   - **ArduinoJson** (by Benoit Blanchon, version 7)
+2. Open [Room_Control.ino](Room_Control.ino) and fill in the settings at the top:
+   ```cpp
+   #define WIFI_SSID     "your wifi"
+   #define WIFI_PASSWORD "your wifi password"
+   #define WIFI_EAP_USER ""   // only for campus logins, see below
+
+   #define MQTT_HOST     "abc123.s1.eu.hivemq.cloud"
+   #define MQTT_USER     "your HiveMQ username"
+   #define MQTT_PASSWORD "your HiveMQ password"
+   #define MQTT_TOPIC    "room-control"
+
+   #define UI_PASSWORD   "password for the local dashboard"
+   ```
+3. Upload it and open the Serial Monitor at 9600 baud. You should see `MQTT connected`.
+
+**Campus WiFi (WPA2-Enterprise):** if your network asks for your student username and password, put the network name in `WIFI_SSID`, your username in `WIFI_EAP_USER` and your password in `WIFI_PASSWORD`. It uses PEAP, which is what most universities (and eduroam) use. If your network uses a browser login page instead, the board can't sign in there. Ask IT whether there's a network for devices you can register it on.
+
+### 3. Dashboard
+
+1. In the repo, go to **Settings → Pages** and set **Source** to **GitHub Actions**.
+2. Go to **Actions → Deploy remote dashboard → Run workflow** (it also runs on its own whenever `web/remote` changes).
+3. Open `https://<your-username>.github.io/Room-Control/` and sign in with the cluster URL, username and password. Your browser remembers the login.
+
+## Local dashboard
+
+Open the board's IP address on the same WiFi as before. The browser asks for a login: the username is `admin` and the password is `UI_PASSWORD`. Leave `UI_PASSWORD` empty to turn the password off.
 
 ## Security
 
-- The hosted page is public, but it can't control anything until you log in with your broker username and password. The page remembers you on each device.
-- Your broker password is never stored in this repo.
-- The board's local dashboard will also be password-protected.
+- The hosted page is public, but it can't do anything until you sign in with your broker username and password.
+- Never commit your filled-in sketch. Blank out the WiFi, MQTT and UI passwords before pushing.
+- The connection to HiveMQ is encrypted. The local dashboard uses plain HTTP, so the password is only meant to keep other people on your network out.
 
-Full setup steps will be added here when the firmware is released.
+## MQTT topics
+
+| Topic | Direction | Contents |
+|---|---|---|
+| `room-control/cmd` | dashboard → board | JSON command, like `{"cmd":"lightToggle"}` |
+| `room-control/state` | board → dashboard | JSON state (retained) |
+| `room-control/status` | board → dashboard | `online` / `offline` (retained) |
+
+Commands: `lightToggle`, `acToggle`, `lockdown`, `cancelLockdown`, `deactivateLockdown`, `addRoutine` (`h`, `m`, `days`, `on`), `updateRoutine` (same plus `i`), `deleteRoutine` (`i`), `toggleRoutine` (`i`), `setTime` (`tz`, `dst`).
+
+If you change `MQTT_TOPIC`, change `TOPIC` at the top of [web/remote/app.js](../../web/remote/app.js) too.
