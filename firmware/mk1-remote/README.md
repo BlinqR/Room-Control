@@ -8,7 +8,7 @@ Same features and hardware as [mk1 Local](../mk1-local), plus control from **any
 
 ## How it works
 
-- The board connects out to a free MQTT broker ([HiveMQ Cloud](https://www.hivemq.com/products/mqtt-cloud-broker/)) over TLS.
+- The board connects out to a free MQTT broker ([EMQX Cloud Serverless](https://www.emqx.com/en/cloud/serverless-mqtt)) over TLS.
 - The dashboard is hosted on GitHub Pages ([web/remote](../../web/remote)) and has the same look as the local one.
 - When you tap a button, the dashboard sends the command through the broker to the board. The board publishes its state back the same way.
 - Because the board connects out, you don't need port forwarding or a public IP.
@@ -16,11 +16,12 @@ Same features and hardware as [mk1 Local](../mk1-local), plus control from **any
 
 ## Setup
 
-### 1. HiveMQ Cloud
+### 1. EMQX Cloud
 
-1. Make a free account at [console.hivemq.cloud](https://console.hivemq.cloud) and create a **Serverless (Free)** cluster.
-2. Open the cluster and copy its **cluster URL** (like `abc123.s1.eu.hivemq.cloud`).
-3. Under **Access Management**, add a username and password. You'll use them on the board and on the dashboard.
+1. Make a free account at [emqx.com/en/cloud](https://www.emqx.com/en/cloud) and open the console.
+2. Create a **New Deployment**, choose **Serverless** and leave the **Spend Limit at $0**. This keeps it on the free monthly quota (1 million session minutes and 1 GB of traffic), which is far more than one board needs. If the quota ever runs out, the deployment pauses instead of charging you.
+3. Open the deployment and copy its **Address** (like `xxxx.ala.eu-central-1.emqxsl.com`).
+4. Go to **Access Control → Authentication → Add** and create a username and password. You'll use them on the board and on the dashboard.
 
 ### 2. Board
 
@@ -35,9 +36,9 @@ Same features and hardware as [mk1 Local](../mk1-local), plus control from **any
    #define WIFI_PASSWORD "your wifi password"
    #define WIFI_EAP_USER ""   // only for campus logins, see below
 
-   #define MQTT_HOST     "abc123.s1.eu.hivemq.cloud"
-   #define MQTT_USER     "your HiveMQ username"
-   #define MQTT_PASSWORD "your HiveMQ password"
+   #define MQTT_HOST     "xxxx.ala.eu-central-1.emqxsl.com"
+   #define MQTT_USER     "your EMQX username"
+   #define MQTT_PASSWORD "your EMQX password"
    #define MQTT_TOPIC    "room-control"
 
    #define UI_PASSWORD   "password for the local dashboard"
@@ -50,7 +51,7 @@ Same features and hardware as [mk1 Local](../mk1-local), plus control from **any
 
 1. In the repo, go to **Settings → Pages** and set **Source** to **GitHub Actions**.
 2. Go to **Actions → Deploy remote dashboard → Run workflow** (it also runs on its own whenever `web/remote` changes).
-3. Open `https://<your-username>.github.io/Room-Control/` and sign in with the cluster URL, username and password. Your browser remembers the login.
+3. Open `https://<your-username>.github.io/Room-Control/` and sign in with the broker address, username and password. Your browser remembers the login.
 
 ## Local dashboard
 
@@ -60,7 +61,7 @@ Open the board's IP address on the same WiFi as before. The browser asks for a l
 
 - The hosted page is public, but it can't do anything until you sign in with your broker username and password.
 - Never commit your filled-in sketch. Blank out the WiFi, MQTT and UI passwords before pushing.
-- The connection to HiveMQ is encrypted. The local dashboard uses plain HTTP, so the password is only meant to keep other people on your network out.
+- The connection to EMQX is encrypted. The local dashboard uses plain HTTP, so the password is only meant to keep other people on your network out.
 
 ## MQTT topics
 
