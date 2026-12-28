@@ -37,6 +37,7 @@ Everything below describes mk1 Local. Remote setup lives in its own folder.
   - **Auto-unlock:** once the room is locked, motion turns the light back on (someone coming back in).
 - **IR remote:** toggle the light and the AC with a remote control.
 - **AC toggle handling:** the AC takes about 3.3 seconds to apply a toggle. Toggling again inside that window sends a single servo press instead of a double press, and every toggle restarts the window.
+- **Activity log:** an Activity page (link at the bottom of the dashboard) lists the last 40 events with millisecond timestamps: lights, AC, lockdowns, routines, and who triggered each one (web, button, IR remote, routine or motion). While a lockdown is running or the room is locked, it also logs every motion pulse and how long it lasted, which helps track down false triggers. The log lives in RAM and clears when the board restarts.
 - **Status LEDs:** the red LED is on while WiFi is disconnected. Both LEDs give short blink patterns when WiFi connects or drops.
 
 ## Hardware
@@ -110,6 +111,8 @@ Open the board's IP address in a browser.
 | `/cancelLockdown` | POST | Cancel the countdown |
 | `/deactivateLockdown` | POST | End a lockdown once the room is locked and turn the light on |
 | `/lockStatus` | GET | JSON status: `active`, `count`, `result`, `inRoom` |
+| `/log` | GET | Activity log page |
+| `/logData` | GET | Activity log as JSON, newest first: `t` (time), `m` (event) |
 
 ### IR remote
 
