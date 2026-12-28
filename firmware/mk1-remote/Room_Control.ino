@@ -230,6 +230,7 @@ MrY=
 
 WiFiClientSecure net;
 PubSubClient mqtt(net);
+bool remoteOn = true;   // false = local mode: no MQTT, only the board's own page (saved in flash)
 String lastState;
 unsigned long lastMqttTry = 0;
 unsigned long lastStateCheck = 0;
@@ -241,7 +242,7 @@ String topic(const char* name)
 
 void mqttHandle()
 {
-  if (strlen(MQTT_HOST) == 0 || WiFi.status() != WL_CONNECTED) return;
+  if (!remoteOn || strlen(MQTT_HOST) == 0 || WiFi.status() != WL_CONNECTED) return;
 
   if (!mqtt.connected())
   {
@@ -438,6 +439,35 @@ void onMessage(char* t, byte* payload, unsigned int len)
   }
 }
 
+// Switches between remote mode (MQTT on) and local mode (board's page only)
+void setRemote(bool on)
+{
+  if (on == remoteOn) return;
+  remoteOn = on;
+  prefs.begin("mode", false);
+  prefs.putBool("remote", remoteOn);
+  prefs.end();
+
+  if (remoteOn)
+  {
+    lastMqttTry = 0;  // connect on the next loop
+  }
+  else if (mqtt.connected())
+  {
+    // tell the dashboard it's off on purpose, not dropped
+    mqtt.publish(topic("status").c_str(), "local", true);
+    mqtt.disconnect();
+  }
+  addLog(remoteOn ? "Remote access on (web)" : "Remote access off (web)");
+}
+
+void handleToggleRemote()
+{
+  setRemote(!remoteOn);
+  server.sendHeader("Location", "/");
+  server.send(303);
+}
+
 // ---------------- Local dashboard password ----------------
 bool checkAuth()
 {
@@ -535,6 +565,17 @@ String webpage()
   html += "<form action='/acToggle' method='POST'><button type='submit' class='tile'>";
   html += "<div><div class='tl'>Air conditioner</div><div class='ts'>Tap to toggle</div></div>";
   html += "<span class='pill'>Toggle</span></button></form>";
+
+  // Remote access tile (remote mode = MQTT on, local mode = this page only)
+  html += "<form action='/toggleRemote' method='POST'><button type='submit' class='tile";
+  html += remoteOn ? " lit" : "";
+  html += "'><div><div class='tl'>Remote access</div><div class='ts'>";
+  if (!remoteOn) html += "Off, local only";
+  else if (mqtt.connected()) html += "On, connected";
+  else html += "On, connecting...";
+  html += "</div></div><span class='sw";
+  html += remoteOn ? " on" : "";
+  html += "'><i></i></span></button></form>";
 
   // Navigation tiles
   int activeCount = 0;
@@ -1289,6 +1330,9 @@ void setup()
 
   // Load saved settings before WiFi, since connecting applies the time config
   loadTimeConfig();
+  prefs.begin("mode", true);
+  remoteOn = prefs.getBool("remote", true);
+  prefs.end();
   loadRoutines();
 
   wifiConnect();
@@ -1316,6 +1360,7 @@ void setup()
   server.on("/setTime", HTTP_POST, []() { if (checkAuth()) handleSetTime(); });
   server.on("/log", HTTP_GET, []() { if (checkAuth()) handleLogPage(); });
   server.on("/logData", HTTP_GET, []() { if (checkAuth()) handleLogData(); });
+  server.on("/toggleRemote", HTTP_POST, []() { if (checkAuth()) handleToggleRemote(); });
   server.begin();
 
   net.setCACert(rootCA);
