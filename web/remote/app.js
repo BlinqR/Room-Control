@@ -8,6 +8,7 @@ const app = document.getElementById('app');
 let client = null;
 let connected = false;
 let online = false;
+let localMode = false;  // board switched remote access off
 let state = null;
 let log = [];
 let editIdx = -1;
@@ -104,7 +105,11 @@ function connect(login)
   client.on('message', function (t, msg)
   {
     if (t == TOPIC + '/state') state = JSON.parse(msg.toString());
-    if (t == TOPIC + '/status') online = msg.toString() == 'online';
+    if (t == TOPIC + '/status')
+    {
+      online = msg.toString() == 'online';
+      localMode = msg.toString() == 'local';
+    }
     if (t == TOPIC + '/log') log = JSON.parse(msg.toString());
     render(false);
   });
@@ -170,6 +175,7 @@ function homeView()
 {
   let html = "<div class='hero'><div><div class='hi'>Room Control</div><div class='sub'>";
   if (!connected) html += 'Connecting...';
+  else if (localMode) html += 'Remote access is off on the board';
   else if (!online) html += 'Board offline';
   else if (state && state.h != null) html += DAYS[state.day] + ' &middot; ' + fmt12(state.h, state.m);
   else html += 'Time not synced';
