@@ -9,6 +9,7 @@ let client = null;
 let connected = false;
 let online = false;
 let state = null;
+let log = [];
 let editIdx = -1;
 let loginError = '';
 
@@ -96,6 +97,7 @@ function connect(login)
     }
     client.subscribe(TOPIC + '/state');
     client.subscribe(TOPIC + '/status');
+    client.subscribe(TOPIC + '/log');
     render(true);
   });
 
@@ -103,6 +105,7 @@ function connect(login)
   {
     if (t == TOPIC + '/state') state = JSON.parse(msg.toString());
     if (t == TOPIC + '/status') online = msg.toString() == 'online';
+    if (t == TOPIC + '/log') log = JSON.parse(msg.toString());
     render(false);
   });
 
@@ -125,6 +128,7 @@ function logout(msg)
   client = null;
   connected = false;
   state = null;
+  log = [];
   loginError = msg || '';
   try
   {
@@ -210,7 +214,8 @@ function homeView()
 
 function footer()
 {
-  return "<div class='foot' style='justify-content:space-between'><button id='lo' class='ghost'>Log out</button>" +
+  return "<div class='foot' style='justify-content:space-between'><div style='display:flex;gap:8px'>" +
+    "<button id='lo' class='ghost'>Log out</button><a href='#activity'><button class='ghost'>Activity</button></a></div>" +
     "<button id='ld' class='ghost'>Lockdown</button></div>";
 }
 
@@ -393,6 +398,17 @@ function lockdownView()
   if ($('dl')) $('dl').onclick = function () { send('deactivateLockdown'); };
 }
 
+function activityView()
+{
+  let html = "<a href='#' class='back'>&lsaquo; Home</a><h2>Activity</h2><div class='card'>";
+  if (!log.length) html += "<p class='muted'>Nothing yet.</p>";
+  log.forEach(function (e)
+  {
+    html += "<div class='lg'><div class='sub'>" + e.t + '</div><div>' + e.m + '</div></div>';
+  });
+  app.innerHTML = html + "</div><p class='muted' style='font-size:12px'>Last 40 events. Cleared when the board restarts.</p>";
+}
+
 // full = the page changed, so rebuild forms too
 function render(full)
 {
@@ -405,6 +421,7 @@ function render(full)
   if (page == 'routines') routinesView(full);
   else if (page == 'time') timeView(full);
   else if (page == 'lockdown') lockdownView();
+  else if (page == 'activity') activityView();
   else homeView();
 }
 
