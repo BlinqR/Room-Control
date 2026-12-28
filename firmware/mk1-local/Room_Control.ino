@@ -8,6 +8,7 @@
 #include <WebServer.h>
 
 #include <time.h>
+#include <sys/time.h>
 
 #include <Preferences.h>
 Preferences prefs;
@@ -85,6 +86,107 @@ int routineCount = 0;
 int lastRoutineMinute = -1;
 
 const char* dayNames[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+const char* monthNames[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+
+// Who asked for the current lockdown / cancel (shown in the activity log)
+const char* lockdownBy = "web";
+const char* cancelBy = "web";
+
+// ---------------- Activity log (kept in RAM, cleared on restart) ----------------
+struct LogEntry
+{
+  time_t sec;   // 0 = time wasn't synced yet
+  uint16_t ms;
+  char msg[48];
+};
+
+const int LOG_SIZE = 40;
+LogEntry logs[LOG_SIZE];
+int logCount = 0;
+int logNext = 0;
+bool logChanged = false;
+
+void writeLog(struct timeval tv, const char* fmt, va_list args)
+{
+  LogEntry &e = logs[logNext];
+  e.sec = timeSynced ? tv.tv_sec : 0;
+  e.ms = tv.tv_usec / 1000;
+  vsnprintf(e.msg, sizeof(e.msg), fmt, args);
+  Serial.println(e.msg);
+
+  logNext = (logNext + 1) % LOG_SIZE;
+  if (logCount < LOG_SIZE) logCount++;
+  logChanged = true;
+}
+
+void addLog(const char* fmt, ...)
+{
+  struct timeval tv;
+  gettimeofday(&tv, NULL);
+  va_list args;
+  va_start(args, fmt);
+  writeLog(tv, fmt, args);
+  va_end(args);
+}
+
+// Same as addLog, but stamped with an earlier time
+void addLogAt(struct timeval tv, const char* fmt, ...)
+{
+  va_list args;
+  va_start(args, fmt);
+  writeLog(tv, fmt, args);
+  va_end(args);
+}
+
+// "Mon 1 Dec, 11:42:07.123 PM"
+String logTime(LogEntry &e)
+{
+  if (e.sec == 0) return "Before time sync";
+  struct tm t;
+  localtime_r(&e.sec, &t);
+  int h12 = t.tm_hour % 12;
+  if (h12 == 0) h12 = 12;
+  char buf[40];
+  snprintf(buf, sizeof(buf), "%s %d %s, %d:%02d:%02d.%03d %s", dayNames[t.tm_wday], t.tm_mday, monthNames[t.tm_mon],
+           h12, t.tm_min, t.tm_sec, e.ms, t.tm_hour >= 12 ? "PM" : "AM");
+  return String(buf);
+}
+
+// Newest first: [{"t":"...","m":"..."}]
+String logJson()
+{
+  String out = "[";
+  for (int k = 0; k < logCount; k++)
+  {
+    LogEntry &e = logs[(logNext - 1 - k + LOG_SIZE) % LOG_SIZE];
+    if (k > 0) out += ",";
+    out += "{\"t\":\"" + logTime(e) + "\",\"m\":\"" + String(e.msg) + "\"}";
+  }
+  return out + "]";
+}
+
+// Logs how long each motion pulse lasts while a lockdown is running or the room is locked
+bool motionHigh = false;
+bool logPulse = false;
+unsigned long motionStart = 0;
+struct timeval motionStartTv;
+
+void watchMotion()
+{
+  bool m = digitalRead(motionSensor);
+  if (m && !motionHigh)
+  {
+    motionHigh = true;
+    motionStart = millis();
+    gettimeofday(&motionStartTv, NULL);
+    logPulse = lockdownActive || !inRoom;
+  }
+  else if (!m && motionHigh)
+  {
+    motionHigh = false;
+    if (logPulse) addLogAt(motionStartTv, "Motion pulse: %lu ms", millis() - motionStart);
+  }
+}
 
 WebServer server(80);
 
@@ -181,7 +283,8 @@ String webpage()
   html += "</div>";
 
   // Small lockdown button, tucked in the corner (asks for confirmation first)
-  html += "<div class='foot'><form action='/lockdown' method='POST' onsubmit=\"return confirm('Start lockdown?')\">";
+  html += "<div class='foot' style='justify-content:space-between'><a href='/log'><button type='button' class='ghost'>Activity</button></a>";
+  html += "<form action='/lockdown' method='POST' onsubmit=\"return confirm('Start lockdown?')\">";
   html += "<button type='submit' class='ghost'>Lockdown</button>";
   html += "</form></div>";
 
@@ -197,6 +300,7 @@ void handleRoot()
 void handleLightToggle()
 {
   toggleLight();
+  addLog(lightOn ? "Lights on (web)" : "Lights off (web)");
   server.sendHeader("Location", "/");
   server.send(303);
 }
@@ -204,6 +308,7 @@ void handleLightToggle()
 void handleLightOn()
 {
   turnOnLight();
+  addLog("Lights on (web)");
   server.sendHeader("Location", "/");
   server.send(303);
 }
@@ -211,6 +316,7 @@ void handleLightOn()
 void handleLightOff()
 {
   turnOffLight();
+  addLog("Lights off (web)");
   server.sendHeader("Location", "/");
   server.send(303);
 }
@@ -218,6 +324,7 @@ void handleLightOff()
 void handleACToggle()
 {
   toggleAC();
+  addLog("AC toggled (web)");
   server.sendHeader("Location", "/");
   server.send(303);
 }
@@ -276,14 +383,22 @@ void handleLockdownStart()
 {
   // Only start a new one if nothing's running and the room isn't already locked.
   // Otherwise this just opens the lockdown page, which shows "Lockdown active".
-  if (!lockdownActive && inRoom) remoteLockdown = true;
+  if (!lockdownActive && inRoom)
+  {
+    remoteLockdown = true;
+    lockdownBy = "web";
+  }
   server.sendHeader("Location", "/lockdown");
   server.send(303);
 }
 
 void handleCancelLockdown()
 {
-  if (lockdownActive) cancelLockdownReq = true;
+  if (lockdownActive)
+  {
+    cancelLockdownReq = true;
+    cancelBy = "web";
+  }
   server.sendHeader("Location", "/lockdown");
   server.send(303);
 }
@@ -291,19 +406,20 @@ void handleCancelLockdown()
 // Ends an active lockdown (room locked, waiting for motion) from the phone
 void handleDeactivateLockdown()
 {
-  deactivateLockdown();
+  deactivateLockdown("web");
   server.sendHeader("Location", "/lockdown");
   server.send(303);
 }
 
 // Ends a lockdown once the room is locked (from the web page or the button)
-void deactivateLockdown()
+void deactivateLockdown(const char* by)
 {
   if (!lockdownActive && !inRoom)
   {
     inRoom = 1;
     turnOnLight();
     lockdownResult = 3;
+    addLog("Lockdown deactivated (%s)", by);
   }
 }
 
@@ -379,6 +495,26 @@ void handleLockdownPage()
   server.send(200, "text/html", html);
 }
 
+// Activity log page, refreshes itself every 2 seconds
+void handleLogPage()
+{
+  String html = pageHeader("Activity", true);
+  html += "<h2>Activity</h2><div class='card' id='l'><p class='muted'>Loading...</p></div>";
+  html += "<p class='muted' style='font-size:12px'>Last 40 events. Cleared when the board restarts.</p>";
+  html += "<script>function u(){fetch('/logData').then(function(r){return r.json()}).then(function(a){var h='';";
+  html += "a.forEach(function(e){h+=\"<div class='lg'><div class='sub'>\"+e.t+\"</div><div>\"+e.m+\"</div></div>\";});";
+  html += "document.getElementById('l').innerHTML=h||\"<p class='muted'>Nothing yet.</p>\";}).catch(function(){});}";
+  html += "u();setInterval(u,2000);</script>";
+  html += "</body></html>";
+  server.send(200, "text/html", html);
+}
+
+void handleLogData()
+{
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", logJson());
+}
+
 // ======================= Shared page bits =======================
 
 // Common <head> + theme for every page
@@ -444,6 +580,9 @@ String pageHeader(const char* title, bool backLink)
   html += ".iAc{color:var(--ac);background:rgba(155,109,255,.16)}.iOk{color:#facc15;background:rgba(250,204,21,.14)}";
   html += ".iBad{color:#ff8a8a;background:rgba(239,68,68,.16)}.iOk2{color:#5cf08f;background:rgba(34,197,94,.16)}.iMu{color:var(--mu);background:#262b36}";
   html += ".st{font-size:26px;font-weight:700;letter-spacing:-.02em;margin:4px 0 6px}";
+  // Activity log
+  html += ".lg{padding:10px 0;border-top:1px solid var(--line)}.lg:first-child{border-top:0;padding-top:0}.lg:last-child{padding-bottom:0}";
+  html += ".lg .sub{margin:0 0 3px;font-size:12px;font-variant-numeric:tabular-nums}";
   // Checkbox shown as a switch
   html += ".tog{display:flex;justify-content:space-between;align-items:center;cursor:pointer;margin-top:18px}";
   html += ".tog input{display:none}.tog input:checked+.sw{background:var(--ac)}.tog input:checked+.sw i{left:25px}";
@@ -541,9 +680,9 @@ void checkRoutines()
     if (!(r.days & (1 << t.tm_wday))) continue;
     if (r.hour * 60 + r.minute != nowMin) continue;
 
-    Serial.printf("Routine %d triggered\n", i);
     if (r.action) turnOnLight();
     else turnOffLight();
+    addLog(r.action ? "Routine: lights on" : "Routine: lights off");
   }
 }
 
@@ -906,6 +1045,8 @@ void setup()
 
   server.on("/time", HTTP_GET, handleTimePage);
   server.on("/setTime", HTTP_POST, handleSetTime);
+  server.on("/log", HTTP_GET, handleLogPage);
+  server.on("/logData", HTTP_GET, handleLogData);
   server.begin();
 
   acServo.attach(ACServoPin);
@@ -926,6 +1067,7 @@ void loop()
 #if MOTION_DEBUG
   motionDebug();
 #endif
+  watchMotion();
   systemOn();
   checkRoutines();
 }
@@ -946,9 +1088,13 @@ void systemOn()
       {
         turnOffLight();
       }
+      addLog(lightOn ? "Lights on (IR remote)" : "Lights off (IR remote)");
     }
     else if (IrReceiver.decodedIRData.decodedRawData == 0xB847FF00)
+    {
       toggleAC();
+      addLog("AC toggled (IR remote)");
+    }
     delay(100);
     IrReceiver.resume();
   }
@@ -956,7 +1102,7 @@ void systemOn()
   // Button while the room is locked ends the lockdown
   if (digitalRead(button) && !inRoom)
   {
-    deactivateLockdown();
+    deactivateLockdown("button");
 
     // wait for release so it doesn't start a new lockdown
     while (digitalRead(button))
@@ -970,6 +1116,7 @@ void systemOn()
   // Button pressed or lockdown requested from the web page
   if (digitalRead(button) || remoteLockdown)
   {
+    if (!remoteLockdown) lockdownBy = "button";
     remoteLockdown = false;
     startLockdown();
   }
@@ -979,6 +1126,7 @@ void systemOn()
   {
     inRoom = 1;
     turnOnLight();
+    addLog("Motion: room unlocked, lights on");
   }
 }
 
@@ -994,6 +1142,7 @@ void startLockdown()
 
   inRoom = 0;
   turnOffLight();
+  addLog("Lockdown started (%s)", lockdownBy);
 
   // Wait for the first press to be released so it isn't mistaken for the abort press
   while (digitalRead(button))
@@ -1015,8 +1164,10 @@ void startLockdown()
     while (millis() - start < 1000)
     {
       server.handleClient();
+      watchMotion();
       if (digitalRead(button) || cancelLockdownReq)
       {
+        if (!cancelLockdownReq) cancelBy = "button";
         aborted = true;
         break;
       }
@@ -1027,7 +1178,7 @@ void startLockdown()
     // Every 5 seconds (on 5 and 0) check for motion. If someone's still moving, restart.
     if (countdown % 5 == 0 && digitalRead(motionSensor))
     {
-      Serial.println("Motion during countdown, restarting");
+      addLog("Motion at %d, countdown restarted", countdown);
       countdown = 9;
       continue;
     }
@@ -1039,6 +1190,8 @@ void startLockdown()
   lockdownActive = false;
   lockdownCount = -1;
   lockdownResult = aborted ? 2 : 1;
+  if (aborted) addLog("Lockdown cancelled (%s)", cancelBy);
+  else addLog("Room locked");
   cancelLockdownReq = false;
   remoteLockdown = false;  // ignore any start request that came in during the countdown
 
