@@ -53,6 +53,15 @@ Same features and hardware as [mk1 Local](../mk1-local), plus control from **any
 2. Go to **Actions → Deploy remote dashboard → Run workflow** (it also runs on its own whenever `web/remote` changes).
 3. Open `https://<your-username>.github.io/Room-Control/` and sign in with the broker address, username and password. Your browser remembers the login.
 
+## Remote and local mode
+
+The **Remote access** switch on the board's own page (open its IP address on your WiFi) turns MQTT on or off:
+
+- **On (remote mode):** the board stays connected to EMQX, so the hosted dashboard works from anywhere.
+- **Off (local mode):** the board disconnects from EMQX and only its own page works. The hosted dashboard shows "Remote access is off on the board".
+
+The choice is saved in flash, so it survives restarts. It can only be turned back on from the local page, since the hosted dashboard can't reach the board while it's off.
+
 ## Local dashboard
 
 Open the board's IP address on the same WiFi as before. The browser asks for a login: the username is `admin` and the password is `UI_PASSWORD`. Leave `UI_PASSWORD` empty to turn the password off.
