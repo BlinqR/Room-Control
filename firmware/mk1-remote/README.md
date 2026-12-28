@@ -70,6 +70,7 @@ Open the board's IP address on the same WiFi as before. The browser asks for a l
 | `room-control/cmd` | dashboard → board | JSON command, like `{"cmd":"lightToggle"}` |
 | `room-control/state` | board → dashboard | JSON state (retained) |
 | `room-control/status` | board → dashboard | `online` / `offline` (retained) |
+| `room-control/log` | board → dashboard | Activity log, newest first (retained) |
 
 Commands: `lightToggle`, `acToggle`, `lockdown`, `cancelLockdown`, `deactivateLockdown`, `addRoutine` (`h`, `m`, `days`, `on`), `updateRoutine` (same plus `i`), `deleteRoutine` (`i`), `toggleRoutine` (`i`), `setTime` (`tz`, `dst`).
 
